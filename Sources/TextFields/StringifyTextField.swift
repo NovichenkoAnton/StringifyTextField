@@ -461,6 +461,9 @@ open class StringifyTextField: UITextField {
         trailingButton.addTarget(self, action: #selector(trailingButtonTap(_:)), for: .touchUpInside)
         return trailingButton
     }()
+
+    /// Clear button captured during layout. Weak, so a button UIKit has already freed is nil here.
+    private weak var systemClearButton: UIButton?
     
     private lazy var underlineLayer = CALayer()
     
@@ -724,14 +727,61 @@ open class StringifyTextField: UITextField {
     // MARK: - Overridden
     
     open override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if allowsTrailingActionWhenDisabled, !isEnabled, trailingImage != nil, rightView != nil, !trailingButton.isHidden {
-            let pointInButton = trailingButton.convert(point, from: self)
-            if trailingButton.point(inside: pointInButton, with: event) {
-                return trailingButton
+        guard isUserInteractionEnabled, !isHidden, alpha >= 0.01 else { return nil }
+
+        // A disabled field does not take touches. The trailing button is the exception
+        // when that tap is explicitly allowed: UITextField would otherwise drop it.
+        if !isEnabled {
+            return disabledTrailingButton(at: point, with: event)
+        }
+
+        guard self.point(inside: point, with: event) else { return nil }
+
+        // Do not call super and do not walk subviews. UITextField.hitTest reaches the
+        // text canvas and the shared field editor, which are freed while first responder
+        // moves between fields. Only the controls this field keeps itself are messaged.
+        if let hit = accessoryHit(at: point, with: event) {
+            return hit
+        }
+
+        return self
+    }
+
+    private func accessoryHit(at point: CGPoint, with event: UIEvent?) -> UIView? {
+        for case let accessory? in [rightView, systemClearButton, leftView] {
+            guard accessory.superview === self else { continue }
+
+            let converted = accessory.convert(point, from: self)
+            if let hit = accessory.hitTest(converted, with: event) {
+                return hit
             }
         }
-        
-        return super.hitTest(point, with: event)
+
+        return nil
+    }
+
+    private func disabledTrailingButton(at point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard allowsTrailingActionWhenDisabled,
+              trailingImage != nil,
+              rightView != nil,
+              !trailingButton.isHidden else {
+            return nil
+        }
+
+        let pointInButton = trailingButton.convert(point, from: self)
+        guard trailingButton.point(inside: pointInButton, with: event) else { return nil }
+        return trailingButton
+    }
+
+    private func cacheSystemClearButton() {
+        guard clearButtonMode != .never else {
+            systemClearButton = nil
+            return
+        }
+
+        systemClearButton = subviews.reversed().compactMap { $0 as? UIButton }.first { button in
+            button !== leftView && button !== rightView
+        }
     }
     
     open override func layoutSubviews() {
@@ -739,6 +789,7 @@ open class StringifyTextField: UITextField {
         defer { isLayoutingFloatedPlaceholder = false }
 
         super.layoutSubviews()
+        cacheSystemClearButton()
         
         if case .line = style {
             underlineLayer.frame = CGRect(x: 0, y: self.bounds.height, width: self.bounds.width, height: underlineLayer.frame.height)
